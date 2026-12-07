@@ -118,7 +118,7 @@ def parse_domain(document):
         if behavior not in BEHAVIORS:
             _fail()
         port = _port(entry["port"])
-        if sid in sids:
+        if sid in sids or port in ports:
             _fail()
         sids.add(sid)
         ports.add(port)
@@ -149,7 +149,7 @@ def read_packet(packet):
     source = _sid(packet["source"])
     destination = _sid(packet["destination"])
     segments = packet["segments"]
-    if not isinstance(segments, list) or not MIN_SEGMENTS <= len(segments) <= MAX_SEGMENTS + 1:
+    if not isinstance(segments, list) or not MIN_SEGMENTS <= len(segments) <= MAX_SEGMENTS:
         _fail()
     frozen = []
     for item in segments:
@@ -176,7 +176,7 @@ def read_packet(packet):
 
 def active_sid(packet):
     """Report the segment the packet is currently steered to."""
-    return packet["segments"][-1]
+    return packet["segments"][packet["segments_left"]]
 
 
 def node_for(state, sid):
@@ -193,16 +193,14 @@ def path_ok(state, segments):
     """Report whether every segment stays inside the SRv6 locator."""
     if not isinstance(segments, list) or not segments:
         return False
-    if not _segment_of(state, segments[0]):
-        return False
-    return True
+    return all(_segment_of(state, sid) for sid in segments)
 
 
 def _header_reason(state, fields):
     if fields["segments_left"] >= len(fields["segments"]):
         return "bad_left"
     active = active_sid(fields)
-    if fields["destination"] != fields["segments"][0]:
+    if fields["destination"] != active:
         return "destination_mismatch"
     if fields["hop"] > MAX_HOP:
         return "hop_exceeded"
@@ -212,9 +210,8 @@ def _header_reason(state, fields):
 def _segments_reason(state, fields):
     if not path_ok(state, fields["segments"]):
         return "outside_locator"
-    for index in range(1, len(fields["segments"])):
-        if fields["segments"][index] == fields["segments"][index - 1]:
-            return "segment_loop"
+    if len(set(fields["segments"])) != len(fields["segments"]):
+        return "segment_loop"
     return ""
 
 
@@ -224,14 +221,24 @@ def _behavior_reason(state, fields):
     for item in state["nodes"]:
         if item["sid"] == active:
             entry = item
+            break
     if entry is None:
+        # No local binding: the active SID is handled as transit.
         return ""
+    if fields["behavior"] != entry["behavior"]:
+        return "behavior_mismatch"
+    if fields["port"] != entry["port"]:
+        return "port_mismatch"
     return ""
 
 
 def _policy_reason(state, fields):
     active = active_sid(fields)
+    if fields["usp"] and not state["allow_usp"]:
+        return "usp_denied"
     local = any(entry["sid"] == active for entry in state["nodes"])
+    if not local and not state["allow_transit"]:
+        return "transit_denied"
     return ""
 
 
